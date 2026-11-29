@@ -69,9 +69,29 @@ This project uses [uv](https://docs.astral.sh/uv/) for Python package management
 
 ### Running the Application
 
+The assistant runs as a FastAPI web service. Start it from `starter_code/`:
+
 ```bash
 uv run python main.py
 ```
+
+The server listens on `http://localhost:8000` and reloads when code changes. It needs the Langfuse, Redis and Qdrant services from `.env` to be running. Interactive API docs are at `http://localhost:8000/docs`.
+
+Send a question to the `/ask` endpoint:
+
+```bash
+curl -X POST http://localhost:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"user_input": "Compare the Samsung Galaxy S23 Ultra and the iPhone 14 Pro", "user_id": "James", "session_id": "session-123"}'
+```
+
+The response contains the answer and whether the input guardrail blocked the question:
+
+```json
+{"response": "The Samsung Galaxy S23 Ultra offers...", "blocked": false, "user_id": "James", "session_id": "session-123"}
+```
+
+Requests with the same `session_id` share chat history (kept in Redis for one hour). `GET /health` returns `{"status": "ok"}` when the service is up.
 
 If your IDE (VS Code, PyCharm) isn't recognizing the environment or you need to use tools that aren't uv-aware, activate the virtual environment manually:
 ```bash
@@ -81,6 +101,14 @@ source .venv/bin/activate  # On macOS/Linux
 
 # Run the application
 python main.py
+```
+
+### Running the Tests
+
+The tests run offline (no LLM, Langfuse, Redis or Qdrant needed):
+
+```bash
+uv run pytest
 ```
 
 ### Adding New Dependencies
@@ -150,8 +178,15 @@ Here are the main directories and files in this repo:
 │   │   └── prompts.yml
 │   ├── datasets
 │   │   └── smartphones.json
+│   ├── tests
+│   │   ├── test_api.py
+│   │   ├── test_assistant.py
+│   │   └── test_vector_store.py
 │   ├── .env.sample
-│   ├── main.py
+│   ├── assistant.py       # LLM logic for one conversation turn (guardrails, chains, tool, history)
+│   ├── main.py            # FastAPI app with the POST /ask endpoint
+│   ├── schemas.py         # Pydantic request and response models
+│   ├── vector_store.py    # Qdrant product database, built on first use
 │   ├── pyproject.toml
 │   └── uv.lock
 ├── tasks
