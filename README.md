@@ -69,9 +69,43 @@ This project uses [uv](https://docs.astral.sh/uv/) for Python package management
 
 ### Running the Application
 
+The assistant runs as a FastAPI web service. Start it from `starter_code/`:
+
 ```bash
 uv run python main.py
 ```
+
+The server listens on `http://localhost:8000` and reloads when code changes. Interactive API docs are at `http://localhost:8000/docs`.
+
+The app uses managed cloud services, configured in `.env` (see `.env.sample`):
+
+- **Qdrant Cloud** holds the smartphone catalog. Set `QDRANT_URL` to the cluster endpoint and `QDRANT_API_KEY` to its API key. The first question that needs the catalog creates the `smartphones` collection and embeds the catalog; later runs reuse it.
+- **Redis Cloud** stores chat history. Set `REDIS_URL` to the database connection string (`redis://<username>:<password>@<public_endpoint>:<port>/0`).
+- **Langfuse Cloud** holds the traces and the prompts. Set `LANGFUSE_BASE_URL=https://cloud.langfuse.com` and the project's public and secret keys.
+
+The app loads the `context_system_prompt` and `review_system_prompt` chat prompts from Langfuse at startup, so a new Langfuse project needs them first. To copy them from another Langfuse project (for example a self-hosted one), set the `SOURCE_LANGFUSE_*` variables and run:
+
+```bash
+uv run python scripts/copy_langfuse_prompts.py
+```
+
+The same variables can point at local services instead (`http://localhost:6333` with no Qdrant key, `redis://localhost:6380/0`, `http://localhost:3000`).
+
+Send a question to the `/ask` endpoint:
+
+```bash
+curl -X POST http://localhost:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"user_input": "Compare the Samsung Galaxy S23 Ultra and the iPhone 14 Pro", "user_id": "James", "session_id": "session-123"}'
+```
+
+The response contains the answer and whether the input guardrail blocked the question:
+
+```json
+{"response": "The Samsung Galaxy S23 Ultra offers...", "blocked": false, "user_id": "James", "session_id": "session-123"}
+```
+
+Requests with the same `session_id` share chat history (kept in Redis for one hour). `GET /health` returns `{"status": "ok"}` when the service is up.
 
 If your IDE (VS Code, PyCharm) isn't recognizing the environment or you need to use tools that aren't uv-aware, activate the virtual environment manually:
 ```bash
@@ -81,6 +115,14 @@ source .venv/bin/activate  # On macOS/Linux
 
 # Run the application
 python main.py
+```
+
+### Running the Tests
+
+The tests run offline (no LLM, Langfuse, Redis or Qdrant needed):
+
+```bash
+uv run pytest
 ```
 
 ### Adding New Dependencies
@@ -150,8 +192,18 @@ Here are the main directories and files in this repo:
 │   │   └── prompts.yml
 │   ├── datasets
 │   │   └── smartphones.json
+│   ├── scripts
+│   │   └── copy_langfuse_prompts.py   # Copies the prompts to a new Langfuse project
+│   ├── tests
+│   │   ├── test_api.py
+│   │   ├── test_assistant.py
+│   │   ├── test_copy_langfuse_prompts.py
+│   │   └── test_vector_store.py
 │   ├── .env.sample
-│   ├── main.py
+│   ├── assistant.py       # LLM logic for one conversation turn (guardrails, chains, tool, history)
+│   ├── main.py            # FastAPI app with the POST /ask endpoint
+│   ├── schemas.py         # Pydantic request and response models
+│   ├── vector_store.py    # Qdrant product database, built on first use
 │   ├── pyproject.toml
 │   └── uv.lock
 ├── tasks
