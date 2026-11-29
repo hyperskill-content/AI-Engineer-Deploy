@@ -1,10 +1,8 @@
 # Start from the last coding stage of the previous LLM evals project
-import json
 import os
 
 import dotenv
 from fastapi import FastAPI
-from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage, trim_messages
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.tools import tool
@@ -18,7 +16,6 @@ from nemoguardrails.integrations.langchain.runnable_rails import RunnableRails
 from nemoguardrails.rails.llm.options import GenerationOptions
 from pydantic import BaseModel
 from qdrant_client import QdrantClient
-from qdrant_client.http.models import Distance, VectorParams
 import uvicorn
 
 # Load environment variables from .env file
@@ -39,8 +36,8 @@ embeddings_model = OpenAIEmbeddings(
     show_progress_bar=True,
 )
 
-# Redis configuration
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6380/0")
+# Redis configuration (Redis Cloud connection string)
+REDIS_URL = os.environ["REDIS_URL"]
 
 # Initialize Langfuse client
 langfuse = get_client()
@@ -54,80 +51,36 @@ product_db: QdrantVectorStore | list | None = None
 # ---------------------------
 
 @observe(name="embed_documents")
-def embed_documents(json_path: str) -> QdrantVectorStore | list:
+def embed_documents() -> QdrantVectorStore | list:
     """
-    Load JSON data from the smartphones.json file and convert each entry to a Document.
-    :param
-        json_path (str): Path to the JSON file containing smartphone data.
+    Connect to the smartphones collection in Qdrant Cloud.
+
+    The product data is already uploaded to the cloud cluster, so this only
+    opens the existing collection instead of embedding the dataset again.
 
     :returns
-        QdrantVectorStore | list: A Qdrant vector store built from the smartphone documents,
-            or an empty list if an error occurs.
+        QdrantVectorStore | list: The vector store for the existing collection,
+            or an empty list if the collection is missing or Qdrant is unreachable.
     """
+    collection_name = "smartphones"
     try:
-        with open(json_path, "r") as f:
-            data = json.load(f)
-    except FileNotFoundError:
-        print(f"Error: The file {json_path} was not found.")
-        return []
-    except json.JSONDecodeError as jde:
-        print(f"Error decoding JSON from file {json_path}: {jde}")
-        return []
-    except Exception as e:
-        print(f"An unexpected error occurred while reading {json_path}: {e}")
-        return []
-
-    documents = []
-    for entry in data:
-        # Build a readable content string from the JSON entry
-        content = (
-            f"Model: {entry.get('model', '')}\n"
-            f"Price: {entry.get('price', '')}\n"
-            f"Rating: {entry.get('rating', '')}\n"
-            f"SIM: {entry.get('sim', '')}\n"
-            f"Processor: {entry.get('processor', '')}\n"
-            f"RAM: {entry.get('ram', '')}\n"
-            f"Battery: {entry.get('battery', '')}\n"
-            f"Display: {entry.get('display', '')}\n"
-            f"Camera: {entry.get('camera', '')}\n"
-            f"Card: {entry.get('card', '')}\n"
-            f"OS: {entry.get('os', '')}\n"
-            f"In Stock: {entry.get('in_stock', '')}"
+        qdrant_client = QdrantClient(
+            url=os.environ["QDRANT_URL"],
+            api_key=os.environ["QDRANT_API_KEY"],
         )
-        documents.append(Document(page_content=content))
-
-    try:
-        collection_name = "smartphones"
-        qdrant_url = os.getenv("QDRANT_URL", "http://host.docker.internal:6333")
-        qdrant_client = QdrantClient(url=qdrant_url, api_key=os.getenv("QDRANT_API_KEY"))
 
         collection_exists = qdrant_client.collection_exists(collection_name=collection_name)
-        if not collection_exists:
-            qdrant_client.create_collection(
-                collection_name=collection_name,
-                vectors_config=VectorParams(
-                    size=1536,
-                    distance=Distance.COSINE,
-                ),
-            )
-
-            qdrant_store = QdrantVectorStore(
-                client=qdrant_client,
-                collection_name=collection_name,
+        if collection_exists:
+            qdrant_store = QdrantVectorStore.from_existing_collection(
+                url=os.environ["QDRANT_URL"],
+                api_key=os.environ["QDRANT_API_KEY"],
                 embedding=embeddings_model,
+                collection_name=collection_name,
             )
-
-            qdrant_store.add_documents(documents=documents)
             return qdrant_store
 
-        # Reuse existing collection without re-embedding every time.
-        # Pass the configured client so QDRANT_URL / QDRANT_API_KEY are honoured
-        # (from_existing_collection would silently fall back to localhost).
-        return QdrantVectorStore(
-            client=qdrant_client,
-            collection_name=collection_name,
-            embedding=embeddings_model,
-        )
+        print(f"Error: Qdrant collection '{collection_name}' does not exist. Upload the data first.")
+        return []
 
     except Exception as e:
         print(f"Error initializing the vector store: {e}")
@@ -153,7 +106,7 @@ def smartphones_info_tool(model: str) -> str:
     global product_db
     try:
         if product_db is None or isinstance(product_db, list):
-            product_db = embed_documents("datasets/smartphones.json")
+            product_db = embed_documents()
 
         if not isinstance(product_db, QdrantVectorStore):
             return "Product database is currently unavailable."
