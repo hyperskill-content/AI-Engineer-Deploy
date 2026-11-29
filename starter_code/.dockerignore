@@ -1,0 +1,46 @@
+# Files kept out of the Docker build context (starter_code/), so they are
+# never copied into the image. The image only needs the app code, config,
+# dataset, pyproject.toml and uv.lock.
+
+# Secrets: environment variables are passed at runtime with --env-file
+.env
+*.env
+.env.*
+
+# Version control
+.git
+.gitignore
+
+# Local virtual environment (the image builds its own)
+.venv
+venv/
+
+# Python caches and build output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# Development-only code
+tests/
+scripts/
+
+# Docker files themselves
+Dockerfile
+.dockerignore
+
+# IDE, editor and OS files
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# Logs and coverage
+*.log
+.coverage
+htmlcov/
