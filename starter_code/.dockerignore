@@ -1,0 +1,41 @@
+# Keep the build context small and keep secrets out of the image.
+
+# Secrets: pass at runtime with `docker run --env-file .env`
+.env
+.env.*
+!.env.sample
+
+# Local virtual environment (the image builds its own)
+.venv/
+venv/
+
+# Version control and editor files
+.git/
+.gitignore
+.idea/
+.vscode/
+*.swp
+
+# Python caches and build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Data already uploaded to Qdrant Cloud; not needed at runtime
+datasets/
+
+# Docker files themselves
+Dockerfile
+.dockerignore
+
+# Misc
+*.log
+.DS_Store
+Thumbs.db
