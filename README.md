@@ -69,9 +69,43 @@ This project uses [uv](https://docs.astral.sh/uv/) for Python package management
 
 ### Running the Application
 
+The assistant runs as a FastAPI web service. Start it from `starter_code/`:
+
 ```bash
 uv run python main.py
 ```
+
+The server listens on `http://localhost:8000` and reloads when code changes. Interactive API docs are at `http://localhost:8000/docs`.
+
+The app uses managed cloud services, configured in `.env` (see `.env.sample`):
+
+- **Qdrant Cloud** holds the smartphone catalog. Set `QDRANT_URL` to the cluster endpoint and `QDRANT_API_KEY` to its API key. The first question that needs the catalog creates the `smartphones` collection and embeds the catalog; later runs reuse it.
+- **Redis Cloud** stores chat history. Set `REDIS_URL` to the database connection string (`redis://<username>:<password>@<public_endpoint>:<port>/0`).
+- **Langfuse Cloud** holds the traces and the prompts. Set `LANGFUSE_BASE_URL=https://cloud.langfuse.com` and the project's public and secret keys.
+
+The app loads the `context_system_prompt` and `review_system_prompt` chat prompts from Langfuse at startup, so a new Langfuse project needs them first. To copy them from another Langfuse project (for example a self-hosted one), set the `SOURCE_LANGFUSE_*` variables and run:
+
+```bash
+uv run python scripts/copy_langfuse_prompts.py
+```
+
+The same variables can point at local services instead (`http://localhost:6333` with no Qdrant key, `redis://localhost:6380/0`, `http://localhost:3000`).
+
+Send a question to the `/ask` endpoint:
+
+```bash
+curl -X POST http://localhost:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"user_input": "Compare the Samsung Galaxy S23 Ultra and the iPhone 14 Pro", "user_id": "James", "session_id": "session-123"}'
+```
+
+The response contains the answer and whether the input guardrail blocked the question:
+
+```json
+{"response": "The Samsung Galaxy S23 Ultra offers...", "blocked": false, "user_id": "James", "session_id": "session-123"}
+```
+
+Requests with the same `session_id` share chat history (kept in Redis for one hour). `GET /health` returns `{"status": "ok"}` when the service is up.
 
 If your IDE (VS Code, PyCharm) isn't recognizing the environment or you need to use tools that aren't uv-aware, activate the virtual environment manually:
 ```bash
@@ -81,6 +115,49 @@ source .venv/bin/activate  # On macOS/Linux
 
 # Run the application
 python main.py
+```
+
+### Running with Docker
+
+The `Dockerfile` in `starter_code/` builds a production image: a multi-stage build on the uv base image, a non-root user, and Gunicorn managing two Uvicorn workers. Build and run it from `starter_code/`:
+
+```bash
+docker build -t hypersite:latest .
+docker run --env-file .env -p 8000:8000 hypersite:latest
+```
+
+The image contains no secrets (`.dockerignore` keeps `.env` out of the build), so the environment variables are passed at runtime with `--env-file`. Docker reads that file literally: write values without quotes (`LANGFUSE_BASE_URL=https://cloud.langfuse.com`, not `LANGFUSE_BASE_URL="..."`) and without trailing comments, or the quotes become part of the value.
+
+The image is about 750 MB uncompressed. Most of it is the Python dependencies (NeMo Guardrails pulls in onnxruntime, pandas and numpy).
+
+### Deploying to AWS EC2
+
+The published image is `ghcr.io/bradenlimb/ai-engineer-deploy:latest` (public, built for linux/amd64 and linux/arm64). To run it on an EC2 instance:
+
+1. Launch an Ubuntu instance (free-tier type such as `t3.micro`) with a security group that allows SSH (port 22) from your IP and HTTP (port 80) from anywhere.
+2. Copy the setup script and your env file (unquoted `KEY=value` lines) to the instance:
+
+   ```bash
+   scp -i /path/to/key.pem starter_code/scripts/setup_ec2.sh .env ubuntu@<EC2_PUBLIC_IP>:~
+   ```
+
+3. Connect and run the script:
+
+   ```bash
+   ssh -i /path/to/key.pem ubuntu@<EC2_PUBLIC_IP>
+   bash setup_ec2.sh
+   ```
+
+The script adds a 2 GiB swap file (the two Gunicorn workers use about 650 MB under load, which is tight on a 1 GB instance), installs Docker Engine, pulls the image and runs it with `--restart always`, mapping port 80 on the instance to port 8000 in the container. Rerun it to deploy a newer image.
+
+The API is then available at `http://<EC2_PUBLIC_IP>/ask`, with docs at `http://<EC2_PUBLIC_IP>/docs`. The public IP changes if the instance is stopped and started.
+
+### Running the Tests
+
+The tests run offline (no LLM, Langfuse, Redis or Qdrant needed):
+
+```bash
+uv run pytest
 ```
 
 ### Adding New Dependencies
@@ -150,8 +227,21 @@ Here are the main directories and files in this repo:
 │   │   └── prompts.yml
 │   ├── datasets
 │   │   └── smartphones.json
+│   ├── scripts
+│   │   ├── copy_langfuse_prompts.py   # Copies the prompts to a new Langfuse project
+│   │   └── setup_ec2.sh               # Installs Docker on EC2 and runs the image
+│   ├── tests
+│   │   ├── test_api.py
+│   │   ├── test_assistant.py
+│   │   ├── test_copy_langfuse_prompts.py
+│   │   └── test_vector_store.py
+│   ├── .dockerignore      # Files kept out of the Docker image
 │   ├── .env.sample
-│   ├── main.py
+│   ├── Dockerfile         # Production image (Gunicorn + Uvicorn workers)
+│   ├── assistant.py       # LLM logic for one conversation turn (guardrails, chains, tool, history)
+│   ├── main.py            # FastAPI app with the POST /ask endpoint
+│   ├── schemas.py         # Pydantic request and response models
+│   ├── vector_store.py    # Qdrant product database, built on first use
 │   ├── pyproject.toml
 │   └── uv.lock
 ├── tasks
