@@ -1,0 +1,38 @@
+# Version control
+.git
+.gitignore
+
+# Secrets: pass at runtime with --env-file
+.env
+*.env
+.env.*
+
+# Virtual environments (the image builds its own)
+.venv
+venv/
+
+# Python caches and build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.ipynb_checkpoints/
+
+# Editors and OS files
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Docker files themselves
+Dockerfile
+.dockerignore
+
+# Logs and temp files
+*.log
+*.tmp
