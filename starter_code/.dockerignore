@@ -1,0 +1,32 @@
+# Version control
+.git
+.gitignore
+
+# Secrets and environment files (passed at runtime with --env-file)
+.env
+.env.*
+
+# Virtual environment (rebuilt inside the image)
+.venv
+venv/
+
+# Python caches and bytecode
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*~
+
+# Logs and OS files
+*.log
+.DS_Store
+
+# Docker files
+Dockerfile
+.dockerignore
