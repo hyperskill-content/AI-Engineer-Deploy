@@ -69,9 +69,27 @@ This project uses [uv](https://docs.astral.sh/uv/) for Python package management
 
 ### Running the Application
 
+The application runs as a FastAPI web service. Before starting it, make sure the local services it depends on are running:
+
+| Service  | Default address            | Notes                                                                                                           |
+|----------|----------------------------|-----------------------------------------------------------------------------------------------------------------|
+| Qdrant   | `http://localhost:6333`    | Vector store; the `smartphones` collection is built on the first tool call                                      |
+| Redis    | `redis://localhost:6380/0` | Chat history; requires Redis 8+ (or Redis Stack) for the search module                                          |
+| Langfuse | `http://localhost:3000`    | Tracing and prompts; `context_system_prompt` and `review_system_prompt` must exist with the `production` label |
+
+For example, Redis can be started with:
+
+```bash
+docker run -d --name smartphones-redis -p 6380:6379 redis:8
+```
+
+Start the service from the `starter_code` directory:
+
 ```bash
 uv run python main.py
 ```
+
+The API is available at `http://localhost:8000`, and the interactive documentation (Swagger UI) at `http://localhost:8000/docs`.
 
 If your IDE (VS Code, PyCharm) isn't recognizing the environment or you need to use tools that aren't uv-aware, activate the virtual environment manually:
 ```bash
@@ -82,6 +100,32 @@ source .venv/bin/activate  # On macOS/Linux
 # Run the application
 python main.py
 ```
+
+### Using the API
+
+Send a `POST` request to `/ask` with the user's query, user ID, and session ID:
+
+```bash
+curl -X POST http://localhost:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{
+        "user_input": "Tell me about Samsung Galaxy S23",
+        "user_id": "James",
+        "session_id": "session-1"
+      }'
+```
+
+Response:
+
+```json
+{
+  "response": "The Samsung Galaxy S23 is priced at $815.98 ..."
+}
+```
+
+- Requests with the same `session_id` share conversation history (stored in Redis for 1 hour).
+- Queries outside the assistant's scope (e.g., order tracking) are blocked by the input guardrail and return a refusal message.
+- Requests with missing or invalid fields return `422 Unprocessable Entity`.
 
 ### Adding New Dependencies
 
