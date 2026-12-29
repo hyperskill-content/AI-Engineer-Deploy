@@ -69,9 +69,13 @@ This project uses [uv](https://docs.astral.sh/uv/) for Python package management
 
 ### Running the Application
 
+The application is a web service (FastAPI). It needs the services from the previous project to be reachable: the LLM gateway (`OPENAI_BASE_URL`), Qdrant on `localhost:6333`, Redis (`REDIS_URL`), and Langfuse with the prompts `context_system_prompt` and `review_system_prompt`.
+
 ```bash
 uv run python main.py
 ```
+
+This starts uvicorn on `http://0.0.0.0:8000` with auto-reload. The interactive API docs are at `http://localhost:8000/docs`.
 
 If your IDE (VS Code, PyCharm) isn't recognizing the environment or you need to use tools that aren't uv-aware, activate the virtual environment manually:
 ```bash
@@ -81,6 +85,39 @@ source .venv/bin/activate  # On macOS/Linux
 
 # Run the application
 python main.py
+```
+
+### API
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `POST` | `/ask` | Answer a user question, using the chat history of the session |
+| `POST` | `/feedback` | Record whether a conversation was helpful (session-level score in Langfuse) |
+| `GET` | `/health` | Liveness check, calls no model or database |
+
+Ask a question:
+
+```bash
+curl -X POST http://localhost:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"user_input": "Tell me about the Samsung Galaxy S24 Ultra", "user_id": "james", "session_id": "session-1"}'
+```
+
+```json
+{"response": "The Samsung Galaxy S24 Ultra ..."}
+```
+
+- `session_id` selects the chat history (kept in Redis for one hour). It may contain letters, digits and `_ . : @ -`.
+- `user_id` is used for tracing in Langfuse and is sent to the LLM gateway as the `user` field, so LiteLLM can attribute usage to the end user.
+- A message rejected by the input guardrail returns `200` with the refusal text and is not stored in the chat history.
+- Errors: `422` invalid request body, `429` the LLM budget or rate limit is exhausted, `503` the LLM gateway or Redis is unavailable, `500` anything else.
+
+Send feedback for a conversation:
+
+```bash
+curl -X POST http://localhost:8000/feedback \
+  -H "Content-Type: application/json" \
+  -d '{"session_id": "session-1", "helpful": true, "comment": "Clear answer"}'
 ```
 
 ### Adding New Dependencies
