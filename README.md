@@ -69,7 +69,7 @@ This project uses [uv](https://docs.astral.sh/uv/) for Python package management
 
 ### Running the Application
 
-The application is a web service (FastAPI). It needs the services from the previous project to be reachable: the LLM gateway (`OPENAI_BASE_URL`), Qdrant on `localhost:6333`, Redis (`REDIS_URL`), and Langfuse with the prompts `context_system_prompt` and `review_system_prompt`.
+The application is a web service (FastAPI). It needs these services to be reachable: an OpenAI-compatible LLM gateway such as OpenRouter (`OPENAI_BASE_URL`), Qdrant on `localhost:6333`, Redis (`REDIS_URL`), and Langfuse with the prompts `context_system_prompt` and `review_system_prompt`.
 
 ```bash
 uv run python main.py
@@ -108,9 +108,9 @@ curl -X POST http://localhost:8000/ask \
 ```
 
 - `session_id` selects the chat history (kept in Redis for one hour). It may contain letters, digits and `_ . : @ -`.
-- `user_id` is used for tracing in Langfuse and is sent to the LLM gateway as the `user` field, so LiteLLM can attribute usage to the end user.
+- `user_id` is used for tracing in Langfuse and is sent to the LLM gateway as the `user` field, so usage can be attributed to the end user.
 - A message rejected by the input guardrail returns `200` with the refusal text and is not stored in the chat history.
-- Errors: `422` invalid request body, `429` the LLM budget or rate limit is exhausted, `503` the LLM gateway or Redis is unavailable, `500` anything else.
+- Errors: `422` invalid request body, `429` the LLM gateway's rate limit (or a per-user budget) is exhausted, `503` the LLM gateway or Redis is unavailable, `500` anything else.
 
 Send feedback for a conversation:
 

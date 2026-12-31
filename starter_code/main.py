@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, AIMessage, trim_messages
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.prompts import MessagesPlaceholder, ChatPromptTemplate
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
@@ -271,7 +272,9 @@ def generate_context(ai_message: AIMessage, conversation: list, config: dict | N
 # Message trimmer for the context chain to limit token usage
 trimmer = trim_messages(
     strategy="last",  # Keep the most recent messages
-    token_counter=llm,  # Use LLM to count tokens
+    # An approximate counter works for any model name; `token_counter=llm` needs tiktoken to know
+    # the model and fails for gateway-style names such as "openai/gpt-4o-mini" (OpenRouter)
+    token_counter=count_tokens_approximately,
     max_tokens=500,  # Maximum tokens for conversation history
     start_on="human",  # Start trimmed history with a human message
     end_on=("human", "tool"),  # End on human or tool message
@@ -415,11 +418,17 @@ def classify_error(error: Exception) -> tuple[int, str]:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         text = str(current)
-        # Budget or rate limit rejection from the LiteLLM proxy
+        status = getattr(current, "status_code", None)
+        # Per-user budget rejection (LiteLLM proxy)
         if "budget_exceeded" in text or "Budget has been exceeded" in text:
             return 429, "You have reached the usage limit for now. Please try again later."
-        if getattr(current, "status_code", None) == 429 or "Rate limit exceeded" in text:
+        # Rate limit of the LLM gateway (OpenRouter, LiteLLM)
+        if status == 429 or "Rate limit exceeded" in text:
             return 429, "Too many requests right now. Please wait a minute and try again."
+        # 402: the service's own gateway account is out of credits (OpenRouter). The user cannot
+        # fix that, so it is reported as an unavailable dependency
+        if status == 402:
+            return 503, "A service the assistant depends on is unavailable. Please try again later."
         # A dependency (LLM gateway or Redis) cannot be reached or is failing
         if isinstance(current, (
             openai.APIConnectionError,
