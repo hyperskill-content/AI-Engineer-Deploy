@@ -12,6 +12,7 @@ import openai
 import redis.exceptions
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, AIMessage, trim_messages
 from langchain_core.prompts import MessagesPlaceholder, ChatPromptTemplate
@@ -43,10 +44,17 @@ GUARDRAILS_CONFIG_PATH = BASE_DIR / "config"
 DATASET_PATH = BASE_DIR / "datasets" / "smartphones.json"
 
 # Initialize the LLM with OpenAI API credentials (substitute for other models)
+# Without a timeout a stalled gateway call would hold a request (and a worker thread) forever.
+# With these values a model call fails after at most two 30-second attempts and /ask returns 503.
+LLM_TIMEOUT_SECONDS = 30
+LLM_MAX_RETRIES = 1
+
 llm = ChatOpenAI(
     model=os.getenv("OPENAI_MODEL"),
     base_url=os.getenv("OPENAI_BASE_URL"),
-    api_key=os.getenv("OPENAI_API_KEY")
+    api_key=os.getenv("OPENAI_API_KEY"),
+    timeout=LLM_TIMEOUT_SECONDS,
+    max_retries=LLM_MAX_RETRIES,
 )
 
 # Initialize the embeddings model with OpenAI API credentials
@@ -54,6 +62,8 @@ embeddings_model = OpenAIEmbeddings(
     model=os.getenv("OPENAI_EMBEDDINGS_MODEL"),
     base_url=os.getenv("OPENAI_BASE_URL"),
     api_key=os.getenv("OPENAI_API_KEY"),
+    timeout=LLM_TIMEOUT_SECONDS,
+    max_retries=LLM_MAX_RETRIES,
 )
 
 # Redis configuration
@@ -324,6 +334,8 @@ async def lifespan(app: FastAPI):
         model=os.getenv("OPENAI_MODEL"),
         base_url=os.getenv("OPENAI_BASE_URL"),
         api_key=os.getenv("OPENAI_API_KEY"),
+        timeout=LLM_TIMEOUT_SECONDS,
+        max_retries=LLM_MAX_RETRIES,
         callbacks=[langfuse_handler],  # so the guardrail check shows up in the trace
     )
     app.state.input_rails = RunnableRails(guardrails_config, llm=rails_llm, input_key="user_input")
@@ -420,21 +432,24 @@ def classify_error(error: Exception) -> tuple[int, str]:
     return 500, "Internal server error."
 
 
-def answer_question(query: QueryRequest, input_rails: RunnableRails, redis_client: Redis, span) -> str:
+async def check_input(query: QueryRequest, input_rails: RunnableRails, span) -> str | None:
     """
-    Run the conversation pipeline for one question: input guardrail, chat history,
-    context retrieval through the tool, final answer.
+    Run the input guardrail on the user's message.
+
+    NeMo Guardrails is asynchronous inside, and its LLM client keeps a connection pool that
+    belongs to one event loop. It is therefore awaited here, on the server's own event loop.
+    (Its synchronous `generate()` would start a separate loop in every worker thread and share
+    the pool between them, which makes concurrent requests hang.)
 
     :param
         query (QueryRequest): The validated request body.
         input_rails (RunnableRails): The guardrails shared by all requests.
-        redis_client (Redis): The Redis client shared by all requests.
         span: The Langfuse span of this request.
 
     :returns
-        str: The assistant's answer, or the guardrail's refusal.
+        str | None: The refusal text if the message is blocked, otherwise None.
     """
-    validation_result = input_rails.rails.generate(
+    validation_result = await input_rails.rails.generate_async(
         messages=[{"role": "user", "content": query.user_input}],
         options=GenerationOptions(
             rails=["input"],
@@ -447,15 +462,30 @@ def answer_question(query: QueryRequest, input_rails: RunnableRails, redis_clien
         validation_context.get("triggered_input_rail")
     )
 
-    if rail_triggered:
-        # Rail triggered - skip further processing and do not save to Redis
-        span.update(
-            level="WARNING",
-            status_message="Blocked by input rail",
-            metadata={"triggered_input_rail": validation_context.get("triggered_input_rail")},
-        )
-        return validation_result.response[0]["content"]
+    if not rail_triggered:
+        return None
 
+    # Rail triggered - the caller skips further processing and nothing is saved to Redis
+    span.update(
+        level="WARNING",
+        status_message="Blocked by input rail",
+        metadata={"triggered_input_rail": validation_context.get("triggered_input_rail")},
+    )
+    return validation_result.response[0]["content"]
+
+
+def generate_answer(query: QueryRequest, redis_client: Redis) -> str:
+    """
+    Answer a question that passed the guardrail: chat history, context retrieval through
+    the tool, final answer. All calls here are blocking, so it runs in a worker thread.
+
+    :param
+        query (QueryRequest): The validated request body.
+        redis_client (Redis): The Redis client shared by all requests.
+
+    :returns
+        str: The assistant's answer.
+    """
     # Chat history of this session, with TTL
     redis_history = RedisChatMessageHistory(
         session_id=query.session_id,
@@ -504,8 +534,9 @@ def answer_question(query: QueryRequest, input_rails: RunnableRails, redis_clien
     return response.content
 
 
-# A plain `def` endpoint: FastAPI runs it in a worker thread, so the blocking calls
-# (LLM, Redis, Qdrant) do not stall the event loop and other requests keep being served
+# The endpoint is async because the guardrail is awaited on the event loop. The rest of the
+# pipeline makes blocking calls (LLM, Redis, Qdrant), so it is handed to a worker thread:
+# the event loop is never stalled and other requests keep being served
 @app.post(
     "/ask",
     response_model=QueryResponse,
@@ -514,7 +545,7 @@ def answer_question(query: QueryRequest, input_rails: RunnableRails, redis_clien
         503: {"description": "A dependency (LLM gateway or Redis) is unavailable"},
     },
 )
-def ask(query: QueryRequest, request: Request) -> QueryResponse:
+async def ask(query: QueryRequest, request: Request) -> QueryResponse:
     """Answer one user question, using the chat history of the given session."""
     # Create a parent span for this user query to group all chain invocations
     with langfuse.start_as_current_observation(
@@ -528,12 +559,13 @@ def ask(query: QueryRequest, request: Request) -> QueryResponse:
             user_id=query.user_id
         ):
             try:
-                answer = answer_question(
-                    query,
-                    request.app.state.input_rails,
-                    request.app.state.redis_client,
-                    span,
-                )
+                answer = await check_input(query, request.app.state.input_rails, span)
+                if answer is None:
+                    # The worker thread inherits the current context, so its Langfuse
+                    # observations stay inside this request's span
+                    answer = await run_in_threadpool(
+                        generate_answer, query, request.app.state.redis_client
+                    )
             except Exception as error:
                 status_code, detail = classify_error(error)
                 if status_code == 429:
