@@ -69,9 +69,29 @@ This project uses [uv](https://docs.astral.sh/uv/) for Python package management
 
 ### Running the Application
 
+The application is a web service (FastAPI). Every service it depends on is configured through `.env`, so the same code runs against local containers or managed cloud services:
+
+| Service | Variables | Cloud option |
+|---------|-----------|--------------|
+| LLM gateway | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_EMBEDDINGS_MODEL` | OpenRouter |
+| Vector store | `QDRANT_URL`, `QDRANT_API_KEY` | Qdrant Cloud |
+| Chat history | `REDIS_URL` | Redis Cloud (the database needs the Search and JSON capabilities) |
+| Tracing and prompts | `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Langfuse Cloud |
+
+One-off setup for a new Langfuse project or Qdrant instance (both scripts skip what already exists):
+
+```bash
+uv run python create_prompts.py   # creates context_system_prompt and review_system_prompt in Langfuse
+uv run python ingest.py           # embeds datasets/smartphones.json into the Qdrant collection
+```
+
+Start the service:
+
 ```bash
 uv run python main.py
 ```
+
+This starts uvicorn on `http://0.0.0.0:8000` with auto-reload. The interactive API docs are at `http://localhost:8000/docs`.
 
 If your IDE (VS Code, PyCharm) isn't recognizing the environment or you need to use tools that aren't uv-aware, activate the virtual environment manually:
 ```bash
@@ -81,6 +101,39 @@ source .venv/bin/activate  # On macOS/Linux
 
 # Run the application
 python main.py
+```
+
+### API
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `POST` | `/ask` | Answer a user question, using the chat history of the session |
+| `POST` | `/feedback` | Record whether a conversation was helpful (session-level score in Langfuse) |
+| `GET` | `/health` | Liveness check, calls no model or database |
+
+Ask a question:
+
+```bash
+curl -X POST http://localhost:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"user_input": "Tell me about the Samsung Galaxy S24 Ultra", "user_id": "james", "session_id": "session-1"}'
+```
+
+```json
+{"response": "The Samsung Galaxy S24 Ultra ..."}
+```
+
+- `session_id` selects the chat history (kept in Redis for one hour). It may contain letters, digits and `_ . : @ -`.
+- `user_id` is used for tracing in Langfuse and is sent to the LLM gateway as the `user` field, so usage can be attributed to the end user.
+- A message rejected by the input guardrail returns `200` with the refusal text and is not stored in the chat history.
+- Errors: `422` invalid request body, `429` the LLM gateway's rate limit (or a per-user budget) is exhausted, `503` the LLM gateway or Redis is unavailable, `500` anything else.
+
+Send feedback for a conversation:
+
+```bash
+curl -X POST http://localhost:8000/feedback \
+  -H "Content-Type: application/json" \
+  -d '{"session_id": "session-1", "helpful": true, "comment": "Clear answer"}'
 ```
 
 ### Adding New Dependencies
@@ -151,6 +204,8 @@ Here are the main directories and files in this repo:
 │   ├── datasets
 │   │   └── smartphones.json
 │   ├── .env.sample
+│   ├── create_prompts.py
+│   ├── ingest.py
 │   ├── main.py
 │   ├── pyproject.toml
 │   └── uv.lock
