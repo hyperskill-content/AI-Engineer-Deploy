@@ -69,7 +69,23 @@ This project uses [uv](https://docs.astral.sh/uv/) for Python package management
 
 ### Running the Application
 
-The application is a web service (FastAPI). It needs these services to be reachable: an OpenAI-compatible LLM gateway such as OpenRouter (`OPENAI_BASE_URL`), Qdrant on `localhost:6333`, Redis (`REDIS_URL`), and Langfuse with the prompts `context_system_prompt` and `review_system_prompt`.
+The application is a web service (FastAPI). Every service it depends on is configured through `.env`, so the same code runs against local containers or managed cloud services:
+
+| Service | Variables | Cloud option |
+|---------|-----------|--------------|
+| LLM gateway | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_EMBEDDINGS_MODEL` | OpenRouter |
+| Vector store | `QDRANT_URL`, `QDRANT_API_KEY` | Qdrant Cloud |
+| Chat history | `REDIS_URL` | Redis Cloud (the database needs the Search and JSON capabilities) |
+| Tracing and prompts | `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Langfuse Cloud |
+
+One-off setup for a new Langfuse project or Qdrant instance (both scripts skip what already exists):
+
+```bash
+uv run python create_prompts.py   # creates context_system_prompt and review_system_prompt in Langfuse
+uv run python ingest.py           # embeds datasets/smartphones.json into the Qdrant collection
+```
+
+Start the service:
 
 ```bash
 uv run python main.py
@@ -188,6 +204,8 @@ Here are the main directories and files in this repo:
 │   ├── datasets
 │   │   └── smartphones.json
 │   ├── .env.sample
+│   ├── create_prompts.py
+│   ├── ingest.py
 │   ├── main.py
 │   ├── pyproject.toml
 │   └── uv.lock
