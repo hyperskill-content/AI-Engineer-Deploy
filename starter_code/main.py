@@ -26,7 +26,7 @@ from nemoguardrails import RailsConfig
 from nemoguardrails.integrations.langchain.runnable_rails import RunnableRails
 from nemoguardrails.rails.llm.options import GenerationOptions
 from pydantic import BaseModel, Field
-from redis import Redis
+from redis import BlockingConnectionPool, Redis
 
 # Load environment variables from .env file
 dotenv.load_dotenv()
@@ -73,6 +73,10 @@ COLLECTION_NAME = "smartphones"
 # Redis configuration
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6380/0")
 CHAT_HISTORY_TTL_SECONDS = 3600  # Messages expire after 1 hour
+# Connections this process may open. Managed plans limit the total (Redis Cloud's free
+# database allows 30), so the pool is capped and requests wait for a free connection
+# instead of failing with "max number of clients reached"
+REDIS_MAX_CONNECTIONS = int(os.getenv("REDIS_MAX_CONNECTIONS", "10"))
 
 # Initialize Langfuse client
 langfuse = get_client()
@@ -290,12 +294,19 @@ async def lifespan(app: FastAPI):
     )
     app.state.input_rails = RunnableRails(guardrails_config, llm=rails_llm, input_key="user_input")
 
-    # One Redis client (a thread-safe connection pool) shared by all requests
-    app.state.redis_client = Redis.from_url(REDIS_URL)
+    # One Redis client shared by all requests. The pool is thread-safe and blocking:
+    # when all connections are in use, a request waits up to 10 seconds for one
+    redis_pool = BlockingConnectionPool.from_url(
+        REDIS_URL,
+        max_connections=REDIS_MAX_CONNECTIONS,
+        timeout=10,
+    )
+    app.state.redis_client = Redis(connection_pool=redis_pool)
 
     yield
 
     app.state.redis_client.close()
+    redis_pool.disconnect()
     # Send the traces that are still buffered before the process exits
     langfuse.flush()
 
