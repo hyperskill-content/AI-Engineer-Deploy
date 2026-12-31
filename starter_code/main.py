@@ -1,5 +1,4 @@
 # Start from the last coding stage of the previous LLM evals project
-import json
 import logging
 import os
 import threading
@@ -13,7 +12,6 @@ import redis.exceptions
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, AIMessage, trim_messages
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.prompts import MessagesPlaceholder, ChatPromptTemplate
@@ -22,7 +20,6 @@ from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_qdrant import QdrantVectorStore
 from langchain_redis import RedisChatMessageHistory
 from qdrant_client import QdrantClient
-from qdrant_client.http.models import Distance, VectorParams
 from langfuse import observe, propagate_attributes, get_client
 from langfuse.langchain import CallbackHandler
 from nemoguardrails import RailsConfig
@@ -67,6 +64,12 @@ embeddings_model = OpenAIEmbeddings(
     max_retries=LLM_MAX_RETRIES,
 )
 
+# Qdrant configuration: a local instance by default, a Qdrant Cloud cluster when
+# QDRANT_URL and QDRANT_API_KEY are set
+QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
+QDRANT_API_KEY = os.getenv("QDRANT_API_KEY") or None  # not needed for a local instance
+COLLECTION_NAME = "smartphones"
+
 # Redis configuration
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6380/0")
 CHAT_HISTORY_TTL_SECONDS = 3600  # Messages expire after 1 hour
@@ -80,91 +83,38 @@ langfuse_handler = CallbackHandler()
 
 
 # ---------------------------
-# Load JSON Data and Build Qdrant Vector Store
+# Qdrant Vector Store
 # ---------------------------
 
-@observe(name="embed_documents")
-def embed_documents(json_path: str) -> QdrantVectorStore | list:
+@observe(name="connect_vector_store")
+def connect_vector_store() -> QdrantVectorStore:
     """
-    Load JSON data from the smartphones.json file and convert each entry to a Document.
-    :param
-        json_path (str): Path to the JSON file containing smartphone data.
+    Connect to the existing smartphones collection in Qdrant.
+
+    The service only reads the collection. Loading the JSON data and embedding it is a
+    one-off job done by ingest.py, so the collection must exist before the first question.
 
     :returns
-        QdrantVectorStore | list: A Qdrant vector store built from the smartphone documents,
-            or an empty list if an error occurs.
+        QdrantVectorStore: A vector store backed by the existing collection.
+
+    :raises
+        RuntimeError: If the collection does not exist yet.
     """
-    try:
-        with open(json_path, "r") as f:
-            data = json.load(f)
-    except FileNotFoundError:
-        print(f"Error: The file {json_path} was not found.")
-        return []
-    except json.JSONDecodeError as jde:
-        print(f"Error decoding JSON from file {json_path}: {jde}")
-        return []
-    except Exception as e:
-        print(f"An unexpected error occurred while reading {json_path}: {e}")
-        return []
-
-    documents = []
-    for entry in data:
-        # Build a readable content string from the JSON entry
-        content = (
-            f"Model: {entry.get('model', '')}\n"
-            f"Price: {entry.get('price', '')}\n"
-            f"Rating: {entry.get('rating', '')}\n"
-            f"SIM: {entry.get('sim', '')}\n"
-            f"Processor: {entry.get('processor', '')}\n"
-            f"RAM: {entry.get('ram', '')}\n"
-            f"Battery: {entry.get('battery', '')}\n"
-            f"Display: {entry.get('display', '')}\n"
-            f"Camera: {entry.get('camera', '')}\n"
-            f"Card: {entry.get('card', '')}\n"
-            f"OS: {entry.get('os', '')}\n"
-            f"In Stock: {entry.get('in_stock', '')}"
+    qdrant_client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY)
+    if not qdrant_client.collection_exists(collection_name=COLLECTION_NAME):
+        raise RuntimeError(
+            f"Collection '{COLLECTION_NAME}' was not found at {QDRANT_URL}. Run `uv run python ingest.py` first."
         )
-        documents.append(Document(page_content=content))
 
-    try:
-        collection_name = "smartphones"
-        qdrant_client = QdrantClient("http://localhost:6333")
-
-        collection_exists = qdrant_client.collection_exists(collection_name=collection_name)
-        if not collection_exists:
-            qdrant_client.create_collection(
-                collection_name=collection_name,
-                vectors_config=VectorParams(
-                    size=1536,
-                    distance=Distance.COSINE,
-                ),
-            )
-
-            qdrant_store = QdrantVectorStore(
-                client=qdrant_client,
-                collection_name=collection_name,
-                embedding=embeddings_model
-            )
-
-            qdrant_store.add_documents(documents=documents)
-
-            return qdrant_store
-
-        # no need to create a vector store every time
-        else:
-            qdrant_store = QdrantVectorStore.from_existing_collection(
-                embedding=embeddings_model,
-                collection_name=collection_name,
-            )
-
-            return qdrant_store
-
-    except Exception as e:
-        print(f"Error initializing the vector store: {e}")
-        return []
+    return QdrantVectorStore.from_existing_collection(
+        url=QDRANT_URL,
+        api_key=QDRANT_API_KEY,
+        embedding=embeddings_model,
+        collection_name=COLLECTION_NAME,
+    )
 
 
-# The vector store is built on first use (the first SmartphoneInfo tool call), not at import time:
+# The connection is made on first use (the first SmartphoneInfo tool call), not at import time:
 # the service starts even if Qdrant is not reachable yet, and a failed attempt is retried
 # on the next call instead of leaving the process without a store until it is restarted
 _product_db: QdrantVectorStore | None = None
@@ -173,24 +123,21 @@ _product_db_lock = threading.Lock()
 
 def get_product_db() -> QdrantVectorStore:
     """
-    Return the vector store, building it on the first call.
+    Return the vector store, connecting to it on the first call.
 
     :returns
         QdrantVectorStore: The store shared by all requests of this process.
 
     :raises
-        RuntimeError: If the store could not be initialized (nothing is cached in that case).
+        Exception: If the connection fails (nothing is cached in that case).
     """
     global _product_db
     if _product_db is None:
-        # Requests run in several threads: the lock makes sure only one of them builds the store
+        # Requests run in several threads: the lock makes sure only one of them connects
         with _product_db_lock:
-            # Check again, another thread may have built it while this one waited for the lock
+            # Check again, another thread may have connected while this one waited for the lock
             if _product_db is None:
-                store = embed_documents(str(DATASET_PATH))
-                if not store:
-                    raise RuntimeError("The vector store could not be initialized.")
-                _product_db = store
+                _product_db = connect_vector_store()
     return _product_db
 
 
